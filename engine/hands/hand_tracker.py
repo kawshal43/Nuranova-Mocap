@@ -463,22 +463,30 @@ class HandCaptureEngine:
         fps: float = 30.0,
         max_gap_frames: int = 18,
         cutoff_hz: float = 4.8,
+        rotation_confidence: Optional[np.ndarray] = None,
     ) -> np.ndarray:
         """SLERP-fill dropouts, rate-limit impossible finger snaps, and apply Dual-Band zero-phase smoothing."""
+        if not np.isfinite(fps) or fps <= 0:
+            raise ValueError("Finger smoothing needs a positive finite frame rate.")
         T = rot_seq.shape[0]
         out = enforce_quaternion_continuity(rot_seq.astype(np.float64)).copy()
-        if T < 4:
-            return out.astype(np.float32)
 
         # Lock palm index 0 to clean identity (Blender applies arm IK to wrist bone and only indices 1..15 to fingers!)
         # Prevents mixed MediaPipe camera-space vs RTMW world-space palm frame flips from injecting 170-deg spikes!
         out[:, 0, :] = quat_identity()
+        if T < 4:
+            return out.astype(np.float32)
 
         # 1. Fill undetected gaps smoothly with geodesic SLERP (and hold edges cleanly)
         valid_idx = np.where(detected_mask)[0]
-        if len(valid_idx) >= 2:
+        if len(valid_idx):
             if valid_idx[0] > 0:
-                out[: valid_idx[0], 1:] = out[valid_idx[0], 1:]
+                # A late detection cannot establish an earlier hand pose.
+                # Only a brief edge gap may use that nearby observation.
+                if valid_idx[0] <= max(2, round(.25*fps)):
+                    out[: valid_idx[0], 1:] = out[valid_idx[0], 1:]
+                else:
+                    out[: valid_idx[0], 1:] = quat_identity()
             if valid_idx[-1] < T - 1:
                 out[valid_idx[-1] + 1 :, 1:] = out[valid_idx[-1], 1:]
             for g in range(len(valid_idx) - 1):
@@ -489,20 +497,25 @@ class HandCaptureEngine:
                         alpha = k / float(gap + 1)
                         for j in range(1, 16):
                             out[a + k, j] = quat_slerp(out[a, j], out[b, j], alpha)
-        elif len(valid_idx) == 1:
-            out[:, 1:] = out[valid_idx[0], 1:]
+                elif gap > max_gap_frames:
+                    out[a+1:b, 1:] = out[a, 1:]
 
         out = enforce_quaternion_continuity(out)
 
-        # 2. Bidirectional Geodesic Finger Despiker & Rate Limiter (<= 360 deg/s = 12 deg/frame @ 30fps!)
-        max_f_step = max(8.0, 360.0 / max(fps, 10.0))
+        from engine.hands.temporal_support import finger_motion_support, retain_supported_finger_motion, project_finger_dofs
+        confidence = (np.ones((T,16)) if rotation_confidence is None
+                      else np.asarray(rotation_confidence, float))
+        step_limits, gesture_weights = finger_motion_support(out, confidence, detected_mask, fps)
+        # 2. Limit unsupported twitches while retaining coherent observed gestures.
+        max_f_step = 360.0/fps
         for j in range(1, 16):
             qj = out[:, j, :]
             # Repair isolated 1-4 frame spikes via SLERP from clean neighbors
             for _p in range(2):
                 dots = np.clip(np.abs(np.sum(qj[:-1] * qj[1:], axis=1)), 0.0, 1.0)
                 sdeg = np.degrees(2.0 * np.arccos(dots))
-                sp = np.where(sdeg > max_f_step * 1.4)[0]
+                protected = step_limits[:, j] > max_f_step
+                sp = np.where((sdeg > max_f_step * 1.4) & ~protected)[0]
                 if len(sp) == 0:
                     break
                 ti = 0
@@ -513,32 +526,35 @@ class HandCaptureEngine:
                         ti += 1
                         s1 = int(sp[ti]) + 1
                     a, c = max(0, s0), min(T - 1, s1)
-                    if 1 <= (c - a) <= 8 and a > 0 and c < T - 1:
+                    if 1 <= (c - a) <= 8 and a > 0 and c < T - 1 and not protected[a:c].any():
                         for k in range(a + 1, c):
                             qj[k] = quat_slerp(qj[a], qj[c], float(k - a) / float(c - a))
                     ti += 1
 
-            # Zero-phase forward + backward geodesic speed cap (guarantees zero >max_f_step twitching!)
+            # Bidirectional speed limits, widened only for supported fast motion.
             qf = qj.copy()
             for t in range(1, T):
                 d = float(np.dot(qf[t - 1], qf[t]))
                 tgt = -qf[t] if d < 0.0 else qf[t]
                 ang = float(np.degrees(2.0 * np.arccos(min(1.0, max(0.0, abs(d))))))
-                if ang > max_f_step:
-                    qf[t] = quat_slerp(qf[t - 1], tgt, max_f_step / ang)
+                limit = step_limits[t-1, j]
+                if ang > limit:
+                    qf[t] = quat_slerp(qf[t - 1], tgt, limit / ang)
             qb = qj[::-1].copy()
             for t in range(1, T):
                 d = float(np.dot(qb[t - 1], qb[t]))
                 tgt = -qb[t] if d < 0.0 else qb[t]
                 ang = float(np.degrees(2.0 * np.arccos(min(1.0, max(0.0, abs(d))))))
-                if ang > max_f_step:
-                    qb[t] = quat_slerp(qb[t - 1], tgt, max_f_step / ang)
+                limit = step_limits[T-t-1, j]
+                if ang > limit:
+                    qb[t] = quat_slerp(qb[t - 1], tgt, limit / ang)
             qb = qb[::-1]
             for t in range(T):
                 qj[t] = quat_slerp(qf[t], qb[t], 0.5)
             out[:, j, :] = qj
 
         out = enforce_quaternion_continuity(out)
+        rate_limited = out.copy()
 
         # 3. Dual-Band Zero-Phase Butterworth smoothing on continuous finger quaternions (1.6 Hz calm / 4.8 Hz active!)
         nyq = 0.5 * max(fps, 5.0)
@@ -563,20 +579,10 @@ class HandCaptureEngine:
                 norms = np.linalg.norm(q_bl, axis=1, keepdims=True)
                 out[:, j, :] = q_bl / np.maximum(norms, 1e-8)
 
-        # 4. Eliminate Butterworth Gibbs ringing into impossible backward PIP/DIP hyperextension (> 0 deg)
-        #    Indices: index/middle/ring/pinky _02 and _03 are strict 1-DoF palmar hinges (x <= 0 when w >= 0)
-        _HINGE_INDICES = (5, 6, 8, 9, 11, 12, 14, 15)
-        for j in _HINGE_INDICES:
-            q_j = out[:, j, :]
-            neg_w = q_j[:, 3] < 0.0
-            q_j[neg_w] = -q_j[neg_w]
-            q_j[:, 0] = np.minimum(q_j[:, 0], 0.0)
-            q_j[:, 1] = 0.0
-            q_j[:, 2] = 0.0
-            norms = np.linalg.norm(q_j, axis=1, keepdims=True)
-            out[:, j, :] = q_j / np.maximum(norms, 1e-8)
+        out = retain_supported_finger_motion(out, rate_limited, confidence, detected_mask,
+            fps, weights=gesture_weights)
 
-        return enforce_quaternion_continuity(out).astype(np.float32)
+        return project_finger_dofs(out, rate_limited)
 
     def build_track(
         self,
@@ -597,20 +603,23 @@ class HandCaptureEngine:
                 l_rot[t] = res["left"].local_rotations_xyzw
                 l_conf[t] = (res["left"].landmark_confidence if res["left"].landmark_confidence is not None
                              else res["left"].confidence) if res["left"].source != "interpolated" else 0
-                l_det[t] = True
+                l_det[t] = res["left"].source != "interpolated"
             elif t > 0:
                 l_rot[t] = l_rot[t - 1]
             if "right" in res:
                 r_rot[t] = res["right"].local_rotations_xyzw
                 r_conf[t] = (res["right"].landmark_confidence if res["right"].landmark_confidence is not None
                              else res["right"].confidence) if res["right"].source != "interpolated" else 0
-                r_det[t] = True
+                r_det[t] = res["right"].source != "interpolated"
             elif t > 0:
                 r_rot[t] = r_rot[t - 1]
 
-        if smooth and T >= 4:
-            l_out = self._smooth_hand_quaternions(l_rot, l_det, fps=fps)
-            r_out = self._smooth_hand_quaternions(r_rot, r_det, fps=fps)
+        if smooth:
+            from engine.hands.temporal_support import finger_rotation_confidence
+            l_out = self._smooth_hand_quaternions(l_rot, l_det, fps=fps,
+                rotation_confidence=finger_rotation_confidence(l_conf,T))
+            r_out = self._smooth_hand_quaternions(r_rot, r_det, fps=fps,
+                rotation_confidence=finger_rotation_confidence(r_conf,T))
             # Mark short SLERP-bridged gaps (<= 18 frames) with interpolated confidence for accurate coverage reporting
             for det_m, cf_arr in ((l_det, l_conf), (r_det, r_conf)):
                 v_idx = np.where(det_m)[0]

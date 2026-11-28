@@ -179,6 +179,26 @@ def test_tracking_cache_roundtrip_preserves_hand_and_face_observations(tmp_path:
     assert first != tracking_cache_key(source, {"stride": 1})
 
 
+def test_tracking_cache_retains_partially_visible_and_zero_confidence_hands(tmp_path):
+    from engine.hands.hand_tracker import HandObservation
+
+    uv = np.arange(42, dtype=np.float32).reshape(21, 2)
+    uv[8] = np.nan
+    q = np.tile([0., 0., 0., 1.], (16, 1))
+    hand = HandObservation("left", np.ones((21, 3)), .8, q, landmarks_2d=uv)
+    unknown = HandObservation("right", np.zeros((21, 3)), 0., q, source="interpolated")
+    track = CameraTrackingResult("cam", tmp_path/"video.mp4", 320, 240, 30., [0., .1],
+        np.ones((2, 26, 3)), wrist_crop_hands=[{"left":hand,"right":unknown},{}],
+        head_crop_faces=[None,None])
+    path = tmp_path/"partial.npz"
+    save_tracking_cache(path,track)
+    restored = load_tracking_cache(path)
+    np.testing.assert_array_equal(restored.wrist_crop_hands[0]["left"].landmarks_2d,uv)
+    assert restored.wrist_crop_hands[0]["right"].confidence == 0
+    assert restored.wrist_crop_hands[0]["right"].source == "interpolated"
+    assert restored.wrist_crop_hands[1] == {}
+
+
 def test_rotation_filter_rejects_invalid_values():
     with pytest.raises(ValueError):
         smooth_rotations(np.zeros((3, 1, 4)), 30)

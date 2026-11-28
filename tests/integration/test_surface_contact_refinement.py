@@ -8,7 +8,8 @@ import pytest
 from desktop.settings.app_settings import detect_blender_executable
 
 
-def test_surface_rotation_reduces_contact_without_moving_wrist(tmp_path):
+@pytest.mark.parametrize("transform", ["normal", "mirrored", "reversed_normals", "nonuniform"])
+def test_surface_rotation_reduces_contact_without_moving_wrist(tmp_path, transform):
     blender = detect_blender_executable()
     if not blender:
         pytest.skip("Blender is not installed.")
@@ -18,7 +19,7 @@ def test_surface_rotation_reduces_contact_without_moving_wrist(tmp_path):
     script.write_text(f'''
 import bpy,sys,json
 from pathlib import Path
-from mathutils import Vector
+from mathutils import Vector,Matrix
 sys.path.insert(0,{str(addon)!r})
 from nuranova_mocap_bridge.auto_rig import create_nuranova_humanoid_rig
 from nuranova_mocap_bridge.character_quality import CharacterGeometry,build_character_profile,_adjust_limb_surface,capture_stance_anchors
@@ -38,6 +39,17 @@ for name,bone,position,radius in [('BlockingTorso','chest',center+Vector((.025,0
     group=obj.vertex_groups.new(name=bone)
     group.add(list(range(len(obj.data.vertices))),1.,'REPLACE')
     obj.modifiers.new('Skin','ARMATURE').object=arm
+if {transform!r} in ('mirrored','nonuniform'):
+    transform=Matrix.Diagonal((-1,1,1,1) if {transform!r}=='mirrored' else (1.4,.65,1,1))
+    for obj in list(bpy.context.scene.objects):obj.matrix_world=transform@obj.matrix_world
+    bpy.context.view_layer.update()
+    head=arm.matrix_world@hand.head
+if {transform!r}=='reversed_normals':
+    import bmesh
+    for obj in bpy.context.scene.objects:
+        if obj.type=='MESH':
+            bm=bmesh.new();bm.from_mesh(obj.data)
+            bmesh.ops.reverse_faces(bm,faces=list(bm.faces));bm.to_mesh(obj.data);bm.free()
 try:
     build_character_profile(arm,{{}})
     raise AssertionError('Missing mapping was accepted')
@@ -114,4 +126,60 @@ for start,end in [(3,6),(5,7)]:
 Path({str(result)!r}).write_text(json.dumps({{'passed':True}}))
 ''', encoding="utf-8")
     process = subprocess.run([blender,"--background","--python",str(script)],capture_output=True,text=True,timeout=120)
+    assert result.exists(), process.stdout[-5000:]+process.stderr[-5000:]
+
+
+def test_worse_contact_proposal_does_not_cancel_a_good_other_hand(tmp_path):
+    blender = detect_blender_executable()
+    if not blender:
+        pytest.skip("Blender is not installed.")
+    addon = Path(__file__).resolve().parents[2]/"blender_addon"
+    script, result = tmp_path/"transactions.py", tmp_path/"transactions.json"
+    script.write_text(f'''
+import bpy,sys,json
+from pathlib import Path
+from mathutils import Quaternion,Vector
+sys.path.insert(0,{str(addon)!r})
+from nuranova_mocap_bridge.auto_rig import create_nuranova_humanoid_rig
+from nuranova_mocap_bridge import character_quality as quality
+bpy.ops.wm.read_factory_settings(use_empty=True)
+arm=create_nuranova_humanoid_rig('ContactTransactions')
+for side in ('left','right'):
+    arm.pose.bones[side+'_forearm'].rotation_quaternion=Quaternion((1,0,0),.8)
+bpy.context.view_layer.update()
+for side in ('left','right'):
+    hand=arm.pose.bones[side+'_hand']
+    center=arm.matrix_world@hand.head
+    for name,bone,position,radius in [
+        ('Block_'+side,'chest',center+Vector((0,.022,0)),.04),
+        ('Surface_'+side,side+'_hand',arm.matrix_world@hand.bone.head_local,.012)]:
+        bpy.ops.mesh.primitive_uv_sphere_add(segments=24,ring_count=16,radius=radius,location=position)
+        mesh=bpy.context.object;mesh.name=name
+        bpy.ops.object.transform_apply(location=True,rotation=True,scale=True)
+        mesh.vertex_groups.new(name=bone).add(list(range(len(mesh.data.vertices))),1.,'REPLACE')
+        mesh.modifiers.new('Skin','ARMATURE').object=arm
+mapping={{name:name for name in arm.data.bones.keys()}}
+geometry=quality.CharacterGeometry(arm,quality.build_character_profile(arm,mapping))
+before=geometry.analyze(1)
+real_solver=quality.solve_character_limb
+def faulty_right_solver(armature,mapping,side,limb,goal):
+    if side=='right':
+        current=armature.matrix_world@armature.pose.bones[side+'_hand'].head
+        goal=current-(goal-current)*.5
+    return real_solver(armature,mapping,side,limb,goal)
+quality.solve_character_limb=faulty_right_solver
+# Isolate the main IK proposals from the independent surface polishing stage.
+quality._adjust_limb_surface=lambda *args,**kwargs:[]
+right_before=arm.pose.bones['right_hand'].head.copy()
+report=quality.fix_character_frame(geometry,1,iterations=1)
+def energy(contacts,side):
+    return sum(c['depth_m']**2 for c in contacts if any(r.startswith(side+'_') for r in (c['a'],c['b'])))
+assert energy(report['after']['contacts'],'left')<energy(before['contacts'],'left')*.5,report
+assert energy(report['after']['contacts'],'right')<=energy(before['contacts'],'right')+1e-9,report
+assert (arm.pose.bones['right_hand'].head-right_before).length<1e-6,report
+assert report['rejected_contact_proposals']>=1,report
+Path({str(result)!r}).write_text(json.dumps(report))
+''', encoding="utf-8")
+    process = subprocess.run([blender,"--background","--factory-startup","--python-exit-code","1",
+        "--python",str(script)], capture_output=True, text=True, timeout=120)
     assert result.exists(), process.stdout[-5000:]+process.stderr[-5000:]

@@ -1080,8 +1080,11 @@ class MultiVideoCinemaPipeline:
             for side in ("left", "right"):
                 q = getattr(hands, side + "_local_rotations_xyzw")
                 if q is not None:
-                    updates[side + "_local_rotations_xyzw"] = smooth_rotations(
-                        q, fps, self.config.finger_cutoff_hz
-                    )
+                    from engine.hands.temporal_support import finger_rotation_confidence, retain_supported_finger_motion, project_finger_dofs
+                    confidence = finger_rotation_confidence(getattr(hands, side+"_confidence"),len(q))
+                    filtered = smooth_rotations(q, fps, self.config.finger_cutoff_hz, confidence)
+                    retained = retain_supported_finger_motion(
+                        filtered, q, confidence, np.any(confidence > 0, axis=1), fps)
+                    updates[side + "_local_rotations_xyzw"] = project_finger_dofs(retained,q)
             hands = replace(hands, **updates)
         return body, hands

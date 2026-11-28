@@ -25,6 +25,10 @@ The [hand, visibility and contact update](documentation/HAND_VISIBILITY_CONTACT_
 adds guarded image-based fingers, hidden-camera weighting, spectral audio sync
 and Blender surface refinement, with CPU/CUDA delivery checks and measured limits.
 
+The [motion fidelity and repeatability report](documentation/MOTION_FIDELITY_2026_11_29.md)
+records preserved fast finger gestures, repeatable cached hand fitting, mirrored
+and scaled character fixes, and the latest packaged-app validation.
+
 1. **Nuranova Mocap Studio (`desktop/`, `engine/`)** — Standalone Windows Qt 6 desktop studio supporting project management, 2–12 camera discovery/pairing/sync, ChArUco multi-camera calibration, physical marker tracking (ArUco/AprilTag/Blob/Rigid Clusters), markerless AI pose estimation (RTMLib RTMW/HALPE-26 + MediaPipe), Hybrid Cinema reconstruction, articulated skeletal IK solving, non-destructive motion cleanup & foot locking, facial 52-blendshape tracking, finger tracking, and interactive 3D viewport & motion editor.
 2. **Nuranova Mocap Camera (`android/`)** — Kotlin + Jetpack Compose + Camera2 Android camera application supporting dynamic capability probing, locked manual exposure/focus/WB, local H.264 recording with sensor timestamps, low-bandwidth MJPEG preview streaming, NTP-style clock drift sync, and resumable SHA-256 verified file transfer.
 3. **Nuranova Mocap Bridge (`blender_addon/`)** — Installable Blender 4.5 LTS / 5.0+ extension supporting live Studio polling (`bpy.app.timers`), offline `.nmocap.json`/`.nmocap.h5`/`.bvh` import, source armature generation, Rigify and custom character rig mapping with rest-pose delta & scale compensation, facial shape-key mapping, finger animation, editable baked keyframes, Actions/NLA tracks, and FBX/BVH export.
@@ -106,7 +110,7 @@ accuracy against reference motion capture.
 
 The November 27 motion-quality repair, Blender MCP validation, measured results,
 and review artifacts are documented in [TEST_REPORT.md](TEST_REPORT.md). The bridge
-installer in `installers/NuranovaMocapBridge.zip` is version 1.2.2.
+installer in `installers/NuranovaMocapBridge.zip` is version 1.3.6.
 
 ## Documentation Index
 

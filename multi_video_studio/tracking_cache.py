@@ -63,6 +63,9 @@ def save_tracking_cache(path: Path, track: CameraTrackingResult) -> None:
             arrays[name] = value
     for side in ("left", "right"):
         frames = track.wrist_crop_hands
+        arrays[side + "_present"] = np.asarray([side in f for f in frames])
+        arrays[side + "_uv_present"] = np.asarray([
+            side in f and f[side].landmarks_2d is not None for f in frames])
         arrays[side + "_source"] = np.asarray([f[side].source if side in f else "missing" for f in frames])
         arrays[side + "_uv"] = np.asarray([f[side].landmarks_2d if side in f and f[side].landmarks_2d is not None
                                            else np.full((21, 2), np.nan) for f in frames])
@@ -124,14 +127,19 @@ def load_tracking_cache(path: Path) -> CameraTrackingResult:
         hands = [{} for _ in range(n_hands)]
         for side in ("left", "right"):
             for i, confidence in enumerate(data[side + "_confidence"]):
-                if confidence > 0:
+                present = (bool(data[side + "_present"][i]) if side + "_present" in data
+                           else str(data[side + "_source"][i]) != "missing" if side + "_source" in data
+                           else confidence > 0)
+                uv_present = (bool(data[side + "_uv_present"][i]) if side + "_uv_present" in data
+                              else side + "_uv" in data and np.isfinite(data[side + "_uv"][i]).any())
+                if present:
                     hands[i][side] = HandObservation(
                         side,
                         data[side + "_landmarks"][i].copy(),
                         float(confidence),
                         data[side + "_rotations"][i].copy(),
                         landmark_confidence=data[side + "_point_conf"][i].copy() if side + "_point_conf" in data else None,
-                        landmarks_2d=data[side + "_uv"][i].copy() if side + "_uv" in data and np.isfinite(data[side + "_uv"][i]).all() else None,
+                        landmarks_2d=data[side + "_uv"][i].copy() if uv_present else None,
                         source=str(data[side + "_source"][i]) if side + "_source" in data else "single_view",
                     )
         faces = [

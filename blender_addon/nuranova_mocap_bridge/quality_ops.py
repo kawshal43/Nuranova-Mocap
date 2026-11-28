@@ -19,6 +19,17 @@ def _mapping(props, target):
     return mapping or auto_match_bones(props.source_armature or target, target)
 
 
+def _set_review_visibility(armature, visible):
+    """Select one actor for both viewport and render, retaining artist masks."""
+    for obj in [armature, *bound_meshes(armature)]:
+        if "nuranova_review_visibility" not in obj:
+            # Older review files did not retain individual viewport masks.
+            obj["nuranova_review_visibility"] = [False, bool(obj.hide_render)]
+        hidden, render_hidden = obj["nuranova_review_visibility"]
+        obj.hide_set(bool(hidden) if visible else True)
+        obj.hide_render = bool(render_hidden) if visible else True
+
+
 class NURANOVA_OT_character_quality(bpy.types.Operator):
     bl_idname = "nuranova.character_quality"
     bl_label = "Character contact review"
@@ -35,7 +46,8 @@ class NURANOVA_OT_character_quality(bpy.types.Operator):
             self.report({"ERROR"}, "Choose the target character armature.")
             return {"CANCELLED"}
         self.restore_frame = context.scene.frame_current
-        self.visibility = [(obj, obj.hide_get()) for obj in [self.original, *bound_meshes(self.original)]]
+        self.visibility = [(obj, obj.hide_get(), obj.hide_render)
+                           for obj in [self.original, *bound_meshes(self.original)]]
         self.working = None
         start = props.quality_start or context.scene.frame_start
         end = props.quality_end or context.scene.frame_end
@@ -73,7 +85,7 @@ class NURANOVA_OT_character_quality(bpy.types.Operator):
                     self.working, mesh_map = duplicate_character(self.original)
                     profile["armature"] = self.working.name
                     profile["meshes"] = {mesh_map[name]: values for name, values in profile["meshes"].items()}
-                    for obj, _ in self.visibility:
+                    for obj, _, _ in self.visibility:
                         obj.hide_set(True)
                 save_profile(self.working or self.original, profile)
                 self.geometry = CharacterGeometry(self.working or self.original, profile)
@@ -146,13 +158,17 @@ class NURANOVA_OT_character_quality(bpy.types.Operator):
         return {"RUNNING_MODAL"}
 
     def _restore(self, context, cancelled=False):
-        for obj, hidden in self.visibility:
+        for obj, hidden, render_hidden in self.visibility:
+            obj["nuranova_review_visibility"] = [bool(hidden), bool(render_hidden)]
             obj.hide_set(hidden if cancelled or not self.working else True)
+            obj.hide_render = render_hidden if cancelled or not self.working else True
         if cancelled and self.working:
             for obj in [self.working, *bound_meshes(self.working)]:
                 obj.hide_set(True)
+                obj.hide_render = True
             self.working["nuranova_incomplete"] = True
         if not cancelled and self.working:
+            _set_review_visibility(self.working, True)
             props = context.scene.nuranova_mocap
             props.quality_original = self.original
             props.quality_working = self.working
@@ -189,9 +205,9 @@ class NURANOVA_OT_compare_character(bpy.types.Operator):
             self.report({"ERROR"}, "Fix or visually bake a copy first.")
             return {"CANCELLED"}
         show_original = props.quality_original.hide_get()
-        for armature, hidden in ((props.quality_original, not show_original), (props.quality_working, show_original)):
-            for obj in [armature, *bound_meshes(armature)]:
-                obj.hide_set(hidden)
+        _set_review_visibility(props.quality_original, show_original)
+        _set_review_visibility(props.quality_working, not show_original)
+        props.target_armature = props.quality_original if show_original else props.quality_working
         return {"FINISHED"}
 
 

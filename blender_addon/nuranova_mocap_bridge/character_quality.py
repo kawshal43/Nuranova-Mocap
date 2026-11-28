@@ -295,12 +295,22 @@ class CharacterGeometry:
                     location, normal, _, distance = target["surface"].find_nearest(Vector(point))
                     if location is None or distance < .0003 or distance > .2:
                         continue
-                    if np.dot(point - np.asarray(location), np.asarray(normal)) >= -.0003:
-                        continue
                     if target["closed"] is None:
                         target["closed"] = _closed_region(target["points"].tolist(), target["triangles"])
                     if _inside(target["closed"], point, extent) and distance > deepest:
-                        deepest, direction, moving = float(distance), list(normal), source_name
+                        # Containment uses ray parity, so mirrored objects and
+                        # reversed triangle winding must not change detection.
+                        # Escape towards the nearest surface, independent of
+                        # the mesh's normal direction.
+                        escape = np.asarray(location, float)-point
+                        escape /= max(float(np.linalg.norm(escape)), 1e-12)
+                        outward = np.asarray(normal, float)
+                        alignment = float(np.dot(outward, escape))
+                        if abs(alignment) < 1e-5:
+                            outward = escape
+                        elif alignment < 0:
+                            outward = -outward
+                        deepest, direction, moving = float(distance), outward.tolist(), source_name
                         penetrating_point = point.tolist()
             # Exact intersections detect thin crossings even if vertex sampling misses them.
             if crossings or deepest > .001:
@@ -322,6 +332,7 @@ class CharacterGeometry:
 
 def duplicate_character(armature):
     """Copy deform data/actions/meshes. Original controls and actions remain recoverable."""
+    armature["nuranova_review_visibility"] = [bool(armature.hide_get()), bool(armature.hide_render)]
     collection = bpy.data.collections.new(armature.name + "_ContactReview")
     bpy.context.scene.collection.children.link(collection)
     duplicate = armature.copy()
@@ -339,6 +350,7 @@ def duplicate_character(armature):
         duplicate.animation_data.use_nla = False
     mesh_map = {}
     for mesh in bound_meshes(armature):
+        mesh["nuranova_review_visibility"] = [bool(mesh.hide_get()), bool(mesh.hide_render)]
         copied = mesh.copy()
         copied.data = mesh.data.copy()
         copied.name = mesh.name + "_ContactCorrected"
@@ -357,16 +369,16 @@ def _world_head(armature, name):
 
 
 def _orient_segment(armature, bone_name, child_name, desired):
+    """Orient in armature space; object reflections/scales are not rotations."""
     bone = armature.pose.bones[bone_name]
-    head, child = _world_head(armature, bone_name), _world_head(armature, child_name)
+    head, child = bone.head, armature.pose.bones[child_name].head
     current = child - head
     if current.length < 1e-6 or desired.length < 1e-6:
         return
     delta = current.rotation_difference(desired)
-    world = armature.matrix_world @ bone.matrix
-    location, rotation, scale = world.decompose()
+    location, rotation, scale = bone.matrix.decompose()
     local_location, local_scale = bone.location.copy(), bone.scale.copy()
-    bone.matrix = armature.matrix_world.inverted() @ Matrix.LocRotScale(location, delta @ rotation, scale)
+    bone.matrix = Matrix.LocRotScale(location, delta @ rotation, scale)
     bone.location, bone.scale = local_location, local_scale
     bpy.context.view_layer.update()
 
@@ -376,10 +388,15 @@ def solve_character_limb(armature, mapping, side, limb, goal):
              (("upper_arm", "forearm", "hand") if limb == "arm" else ("upper_leg", "lower_leg", "foot"))]
     if any(not name or name not in armature.pose.bones for name in names):
         return []
-    root, mid, end = [_world_head(armature, name) for name in names]
+    try:
+        goal = armature.matrix_world.inverted() @ Vector(goal)
+    except ValueError:
+        return []
+    root, mid, end = [armature.pose.bones[name].head.copy() for name in names]
     upper, lower = (mid - root).length, (end - mid).length
     axis = goal - root
-    distance = max(abs(upper - lower) + 1e-5, min(axis.length, upper + lower - 1e-5))
+    epsilon = max(upper+lower, 1e-5)*1e-6
+    distance = max(abs(upper - lower) + epsilon, min(axis.length, upper + lower - epsilon))
     if axis.length < 1e-6:
         return []
     axis.normalize()
@@ -391,14 +408,13 @@ def solve_character_limb(armature, mapping, side, limb, goal):
     along = (upper * upper + distance * distance - lower * lower) / (2 * distance)
     height = max(0., upper * upper - along * along) ** .5
     elbow = root + axis * along + pole * height
-    end_world_rotation = (armature.matrix_world @ armature.pose.bones[names[2]].matrix).to_quaternion()
+    end_rotation = armature.pose.bones[names[2]].matrix.to_quaternion()
     _orient_segment(armature, names[0], names[1], elbow - root)
-    _orient_segment(armature, names[1], names[2], root + axis * distance - _world_head(armature, names[1]))
+    _orient_segment(armature, names[1], names[2], root + axis * distance - armature.pose.bones[names[1]].head)
     hand = armature.pose.bones[names[2]]
-    world = armature.matrix_world @ hand.matrix
-    location, _, scale = world.decompose()
+    location, _, scale = hand.matrix.decompose()
     local_location, local_scale = hand.location.copy(), hand.scale.copy()
-    hand.matrix = armature.matrix_world.inverted() @ Matrix.LocRotScale(location, end_world_rotation, scale)
+    hand.matrix = Matrix.LocRotScale(location, end_rotation, scale)
     hand.location, hand.scale = local_location, local_scale
     bpy.context.view_layer.update()
     return names
@@ -458,11 +474,23 @@ def _adjust_limb_surface(geometry, contact, original_anchors, max_shift_m, clear
         bone = armature.pose.bones[name]
         world = armature.matrix_world @ bone.matrix
         lever = Vector(point)-world.translation*profile["unit_scale"]
-        angular = lever.cross(desired)/max(lever.length_squared, 1e-6)
-        if angular.length < 1e-7:
+        # World quaternions cannot represent reflection or nonuniform scale.
+        # Differentiate the actual affine bone transform instead. A local
+        # angle d moves the surface by -A [r]x d, including mirrored axes.
+        linear = np.asarray(world.to_3x3(), float)*profile["unit_scale"]
+        scale = np.asarray(bone.scale, float)
+        if abs(np.linalg.det(linear)) < 1e-12 or np.min(abs(scale)) < 1e-8:
             continue
-        axis = world.to_quaternion().inverted() @ angular.normalized()
-        angle = min(angular.length, np.radians(5.))
+        relative = np.linalg.solve(linear, np.asarray(lever))*scale
+        x, y, z = relative
+        skew = np.array([[0.,-z,y],[z,0.,-x],[-y,x,0.]])
+        jacobian = -(linear/scale[None,:])@skew
+        angular = np.linalg.lstsq(jacobian, np.asarray(desired), rcond=1e-8)[0]
+        magnitude = float(np.linalg.norm(angular))
+        if magnitude < 1e-7:
+            continue
+        axis = Vector(angular/magnitude)
+        angle = min(magnitude, np.radians(5.))
         before = bone.rotation_quaternion.copy()
         candidate = before @ Quaternion(axis, angle)
         bone.rotation_quaternion = candidate
@@ -504,6 +532,41 @@ def fix_character_frame(geometry, frame, iterations=3, max_shift_m=.10):
                         for side in ("left", "right") for end in ("hand", "foot")}
     changed, unresolved = set(), []
     report = baseline
+    rejected_proposals, unsafe_proposal = 0, False
+
+    def pose_snapshot():
+        return {pb.name:(pb.location.copy(),pb.rotation_quaternion.copy(),pb.scale.copy())
+                for pb in armature.pose.bones}
+
+    def accept_proposal(names, snapshot):
+        nonlocal report, rejected_proposals, unsafe_proposal
+        if not names:
+            return False
+        unsafe_proposal = any(not np.isfinite(np.asarray(pb.matrix_basis)).all() or
+            not np.allclose(pb.scale,before_scales[pb.name],atol=1e-5,rtol=1e-5) or
+            not np.allclose(pb.location,before_locations[pb.name],atol=1e-5,rtol=1e-5)
+            for pb in armature.pose.bones)
+        unsafe_proposal |= any((_world_head(armature,profile["mapping"][name])-anchor).length*
+            profile["unit_scale"] > max_shift_m+.002 for name,anchor in original_anchors.items())
+        if unsafe_proposal:
+            return False  # The frame-level safety rollback below remains authoritative.
+        candidate = geometry.analyze(frame)
+        previous_score = sum(c["depth_m"]**2 for c in report["contacts"])
+        score = sum(c["depth_m"]**2 for c in candidate["contacts"])
+        if (score <= previous_score+max(1e-12,previous_score*1e-5) and
+                candidate["max_depth_m"] <= report["max_depth_m"]+.0001):
+            changed.update(names)
+            report = candidate
+            return True
+        # Reject this proposal, not the successful corrections of other limbs.
+        # Restore the actual channel hemisphere as well as its transform.
+        for name,(location,quaternion,scale) in snapshot.items():
+            bone=armature.pose.bones[name]
+            bone.location,bone.rotation_quaternion,bone.scale=location,quaternion,scale
+        bpy.context.view_layer.update()
+        rejected_proposals += 1
+        return False
+
     anchors = profile.get("flat_stance_anchors", {}).get(str(int(frame)), {})
     for side, anchor in anchors.items():
         goal = Vector(anchor)
@@ -513,9 +576,6 @@ def fix_character_frame(geometry, frame, iterations=3, max_shift_m=.10):
     if changed:
         report = geometry.analyze(frame)
     for _ in range(iterations):
-        accepted_pose = {pb.name: pb.matrix_basis.copy() for pb in armature.pose.bones}
-        accepted_changed = changed.copy()
-        accepted_report = report
         did_change = False
         moved_endpoints = set()
         for contact in sorted(report["contacts"], key=lambda c: c["depth_m"], reverse=True):
@@ -525,11 +585,13 @@ def fix_character_frame(geometry, frame, iterations=3, max_shift_m=.10):
                                 ("hand", "thumb", "index", "middle", "ring", "pinky"))
                                 for r in (contact["a"], contact["b"]))
             if finger_regions and internal_hand:
+                snapshot = pose_snapshot()
                 finger_changed = _adjust_finger_contact(geometry, contact, frame)
-                if finger_changed:
-                    changed.update(finger_changed)
+                if finger_changed and accept_proposal(finger_changed,snapshot):
                     did_change = True
                     continue
+                if unsafe_proposal:
+                    break
             if contact["depth_m"] <= .001 or not contact["push_normal"]:
                 continue
             moving = contact["moving_region"]
@@ -569,23 +631,17 @@ def fix_character_frame(geometry, frame, iterations=3, max_shift_m=.10):
             limit = max_shift_m / profile["unit_scale"]
             if displacement.length > limit:
                 goal = original_anchors[end] + displacement.normalized() * limit
-            changed.update(solve_character_limb(armature, profile["mapping"], side, "leg" if leg else "arm", goal))
-            moved_endpoints.add(end)
-            did_change = True
+            snapshot = pose_snapshot()
+            proposed = solve_character_limb(armature, profile["mapping"], side, "leg" if leg else "arm", goal)
+            if accept_proposal(proposed,snapshot):
+                moved_endpoints.add(end)
+                did_change = True
+            if unsafe_proposal:
+                break
+        if unsafe_proposal:
+            break
         if not did_change:
             break
-        candidate = geometry.analyze(frame)
-        # Reject a correction that makes the total penetration worse.
-        old_score = sum(c["depth_m"] ** 2 for c in report["contacts"])
-        new_score = sum(c["depth_m"] ** 2 for c in candidate["contacts"])
-        if new_score > old_score + .000001:
-            for name, matrix in accepted_pose.items():
-                armature.pose.bones[name].matrix_basis = matrix
-            bpy.context.view_layer.update()
-            changed = accepted_changed
-            report = accepted_report
-            break
-        report = candidate
     invalid_transform = any(not np.isfinite(np.asarray(bone.matrix_basis)).all() or
         not np.allclose(np.asarray(bone.scale),before_scales[bone.name],atol=1e-5,rtol=1e-5) or
         not np.allclose(np.asarray(bone.location),before_locations[bone.name],atol=1e-5,rtol=1e-5)
@@ -629,7 +685,8 @@ def fix_character_frame(geometry, frame, iterations=3, max_shift_m=.10):
             bone.rotation_quaternion.negate()
         bone.keyframe_insert(data_path="rotation_quaternion", frame=frame, group="Contact correction")
     return {"frame": float(frame), "before": baseline, "after": report, "changed_bones": sorted(changed),
-            "unresolved": unresolved, "status": "review required" if report["contacts"] else "clear"}
+            "unresolved": unresolved, "rejected_contact_proposals":rejected_proposals,
+            "status": "review required" if report["contacts"] else "clear"}
 
 
 def _adjust_finger_contact(geometry, contact, frame):

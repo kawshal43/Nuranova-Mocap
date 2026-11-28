@@ -64,7 +64,10 @@ def hand_forward_kinematics(rotations, side="right", template=None, palm_rotatio
 
 def calibrate_hand_template(points, confidence, side="right"):
     """Estimate fixed palm/segment dimensions only from observed finite landmarks."""
-    points, confidence = np.asarray(points), np.asarray(confidence)
+    # Live float32 samples and their float64-promoted cache representation
+    # must subtract landmarks and compare confidence in the same precision.
+    # Tiny template differences can choose a different nonlinear-fit branch.
+    points, confidence = np.asarray(points, float), np.asarray(confidence, float)
     local, masks = [], []
     for pts, conf in zip(points, confidence):
         frame = palm_frame(pts, side, conf)

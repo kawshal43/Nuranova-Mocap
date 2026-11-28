@@ -119,6 +119,16 @@ def schedule_smoke_test(app, output, window, workdir, startup_report):
                     cached = MultiVideoCinemaPipeline(cfg).run_from_source(Path(video),Path(folder)/"mono_cached",
                         take_name="frozen_mono_cached")
                     assert cached.document.processing_config['single_camera']['cache_hit']
+                    # A cache hit must reproduce motion, not only load successfully.
+                    np.testing.assert_array_equal(solved.document.corrected_motion.joint_positions,
+                        cached.document.corrected_motion.joint_positions)
+                    np.testing.assert_array_equal(solved.document.corrected_motion.local_rotations_xyzw,
+                        cached.document.corrected_motion.local_rotations_xyzw)
+                    if solved.document.hands is not None:
+                        for side in ("left", "right"):
+                            for suffix in ("_local_rotations_xyzw", "_confidence", "_palm_world_xyzw"):
+                                np.testing.assert_array_equal(getattr(solved.document.hands,side+suffix),
+                                    getattr(cached.document.hands,side+suffix))
                     head_cleanup = solved.document.corrected_motion.cleanup_config["head_world_stabilization"]
                     if solved.document.num_frames > 15:
                         assert head_cleanup["applied"] and head_cleanup["max_correction_deg"] <= 2.

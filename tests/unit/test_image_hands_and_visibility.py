@@ -8,7 +8,7 @@ from scipy.spatial.transform import Rotation
 from engine.hands.hand_fusion import _parameters_to_quaternions, select_crop_views
 from engine.hands.hand_tracker import HandObservation
 from engine.hands.image_fit import fit_hand_image, _points
-from engine.hands.kinematics import default_hand_template, hand_forward_kinematics
+from engine.hands.kinematics import default_hand_template, hand_forward_kinematics, calibrate_hand_template
 from multi_video_studio.limb_visibility import (_segment_distance, visibility_weights,
     weight_body_observations, protect_manual_views)
 from tests.unit.test_math_calibration_triangulation import make_synthetic_ring_cameras
@@ -62,6 +62,19 @@ def test_batched_hand_kinematics_matches_existing_fixed_length_solver():
         template = default_hand_template(side)
         np.testing.assert_allclose(_points(parameters, template),
             hand_forward_kinematics(_parameters_to_quaternions(parameters), side, template), atol=1e-10)
+
+
+@pytest.mark.parametrize("side", ["left", "right"])
+def test_hand_template_is_identical_for_live_and_promoted_cache_values(side):
+    # Cache padding can promote float32 detector samples to float64. The
+    # represented observations are identical, so their fitted template must be.
+    points = np.asarray([default_hand_template(side)+[.41+t*.013,-.17,.63]
+                         for t in range(16)],np.float32)
+    confidence = np.full((16,21),.9,np.float32)
+    confidence[:8,6] = .35
+    live = calibrate_hand_template(points,confidence,side)
+    cached = calibrate_hand_template(points.astype(float),confidence.astype(float),side)
+    np.testing.assert_array_equal(live,cached)
 
 
 def test_segment_visibility_handles_parallel_and_endpoint_cases():
