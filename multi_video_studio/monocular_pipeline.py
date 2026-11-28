@@ -307,6 +307,14 @@ def run_single_video(pipeline, pkg, out_dir, project_id, take_id, t_start, progr
         positions, matrices = compute_forward_kinematics_sequence(root, cleaned.local_rotations_xyzw, actor.rest_offsets_m)
         cleaned = replace(cleaned, root_translation=root, joint_positions=positions, global_matrices=matrices)
     cleaned = apply_observed_wrist_orientation(cleaned, hand_track, actor, fps)
+    from engine.motion_cleanup.depth_stabilization import stabilize_skeletal_depth
+    protected = pins[nearest].copy()
+    if camera_supported is not None:
+        protected[~camera_supported[nearest]] = True
+    cleaned = stabilize_skeletal_depth(cleaned, actor, fps,
+        np.asarray(geometry["root_camera_m"])[nearest], protected,
+        0. if geometry["moving_camera_fallback"] else cfg.single_depth_noise_m)
+    geometry["depth_cleanup"] = cleaned.cleanup_config["depth_stabilization"]
     score = compute_quality_scorecard(cleaned, actor, fps, 1, "single_view_estimated", None,
                                      raw_slide, repaired, hand_track, head_cov, tilt)
     score.notes.append("Trajectory, hidden depth and fingers are estimates. Review weak evidence before export.")

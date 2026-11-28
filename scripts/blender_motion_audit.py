@@ -7,6 +7,16 @@ import importlib.util
 from pathlib import Path
 
 
+def _basis_quaternion(bone):
+    q = bone.matrix_basis.to_quaternion()
+    # Matrix decomposition chooses its own quaternion sign. Match the actual
+    # keyed channel so crossing 180 degrees is not reported as a false flip;
+    # real opposing channel signs must still be detected by the audit.
+    if bone.rotation_mode == "QUATERNION" and q.dot(bone.rotation_quaternion) < 0:
+        q.negate()
+    return [q.x, q.y, q.z, q.w]
+
+
 def audit_rigs(scene, rigs, first, last, output_path):
     """Audit evaluated local quaternions, world positions, scaling, and subframe continuity."""
     # Blender ships NumPy but need not have the desktop app's SciPy dependencies.
@@ -23,7 +33,7 @@ def audit_rigs(scene, rigs, first, last, output_path):
             data = buffers[rig.name]
             data["q"].append(
                 [
-                    list(b.matrix_basis.to_quaternion())[1:] + [b.matrix_basis.to_quaternion().w]
+                    _basis_quaternion(b)
                     for b in rig.pose.bones
                 ]
             )
@@ -34,8 +44,7 @@ def audit_rigs(scene, rigs, first, last, output_path):
             for rig in rigs:
                 buffers[rig.name]["mid_q"].append(
                     [
-                        list(b.matrix_basis.to_quaternion())[1:]
-                        + [b.matrix_basis.to_quaternion().w]
+                        _basis_quaternion(b)
                         for b in rig.pose.bones
                     ]
                 )

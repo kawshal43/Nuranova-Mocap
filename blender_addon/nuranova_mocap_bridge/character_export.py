@@ -10,13 +10,65 @@ import tempfile
 
 import bpy
 import numpy as np
-from mathutils import Vector
+from mathutils import Vector, Euler
 from mathutils.bvhtree import BVHTree
 
 
 def bound_meshes(armature):
     return [obj for obj in bpy.context.scene.objects if obj.type == "MESH" and
             any(mod.type == "ARMATURE" and mod.object == armature for mod in obj.modifiers)]
+
+
+def _precise_xyz_euler(quaternion, reference=None):
+    """Keep quaternion-to-Euler conversion accurate close to pitch +/-90 degrees."""
+    components = np.asarray(quaternion, dtype=np.float64)
+    w, x, y, z = components / np.linalg.norm(components)
+    r00, r10, r20 = 1-2*(y*y+z*z), 2*(x*y+w*z), 2*(x*z-w*y)
+    r11, r12 = 1-2*(x*x+z*z), 2*(y*z-w*x)
+    r21, r22 = 2*(y*z+w*x), 1-2*(x*x+y*y)
+    cosine = np.hypot(r00, r10)
+    pitch = np.arctan2(-r20, cosine)
+    if cosine > 1e-12:
+        roll, yaw = np.arctan2(r21, r22), np.arctan2(r10, r00)
+    else:
+        yaw = float(reference.z) if reference is not None else 0.
+        roll = np.arctan2(-r12, r11) + np.sign(pitch)*yaw
+    first = np.array([roll, pitch, yaw])
+    if reference is None:
+        return Euler(tuple(first), "XYZ")
+    previous = np.asarray(reference, dtype=np.float64)
+    candidates = np.stack([first, first+[np.pi, np.pi-2*pitch, np.pi]])
+    candidates += 2*np.pi*np.round((previous-candidates)/(2*np.pi))
+    chosen = candidates[np.argmin(np.sum((candidates-previous)**2, axis=1))]
+    return Euler(tuple(chosen), "XYZ")
+
+
+@contextmanager
+def _precise_fbx_rotation_channels(enabled):
+    """Repair lossy near-gimbal conversions for this export, restoring Blender's hook."""
+    stats = {"repaired_samples": 0, "max_original_matrix_error": 0.}
+    if not enabled:
+        yield stats
+        return
+    from io_scene_fbx.fbx_utils import ObjectWrapper
+    previous = ObjectWrapper.fbx_object_tx
+
+    def transform(wrapper, scene_data, rest=False, rot_euler_compat=None):
+        result = previous(wrapper, scene_data, rest=rest, rot_euler_compat=rot_euler_compat)
+        loc, euler, scale, matrix, rotation = result
+        error = float(np.max(abs(np.asarray(euler.to_matrix())-np.asarray(rotation))))
+        if error > 1e-6:
+            euler = _precise_xyz_euler(matrix.decompose()[1], rot_euler_compat)
+            stats["repaired_samples"] += 1
+            stats["max_original_matrix_error"] = max(stats["max_original_matrix_error"], error)
+            return loc, euler, scale, matrix, rotation
+        return result
+
+    try:
+        ObjectWrapper.fbx_object_tx = transform
+        yield stats
+    finally:
+        ObjectWrapper.fbx_object_tx = previous
 
 
 @contextmanager
@@ -420,7 +472,9 @@ def validate_roundtrip(path, armature, meshes, start, end, static=False, max_err
                 distances = [surface.find_nearest(Vector(point))[3] for point in expected_surfaces[sample_index]] if surface else [float("inf")]
                 surface_errors.append(max(distances, default=0.) * original.unit_settings.scale_length)
         error = np.linalg.norm(np.asarray(actual) - expected, axis=-1) * original.unit_settings.scale_length
-        deformation_error = float(np.max(abs(np.asarray(actual_deformations) - expected_deformations)))
+        deformation_difference = abs(np.asarray(actual_deformations) - expected_deformations)
+        deformation_error = float(np.max(deformation_difference))
+        worst_pose, worst_bone, _, _ = np.unravel_index(np.argmax(deformation_difference), deformation_difference.shape)
         duration = float(action.frame_range[1] - action.frame_range[0]) if action else 0
         normalized_duration = duration / time_scale
         report = {"passed": bool(np.max(error) <= max_error_m and deformation_error <= .001 and (static or abs(normalized_duration - (end - start)) <= 1.01)),
@@ -433,6 +487,15 @@ def validate_roundtrip(path, armature, meshes, start, end, static=False, max_err
                   "blender_import_timebase_correction": keyframe_fps != imported_fps,
                   "frame_offset": offset, "shape_channels": len(shape_names)}
         report.update(hierarchy_verified=True, max_deformation_matrix_error=deformation_error)
+        report.update(max_deformation_error_frame=float(frames[worst_pose]),
+            max_deformation_error_bone=names[worst_bone])
+        if not report["passed"]:
+            name = names[worst_bone]
+            report["deformation_at_failure"] = {
+                "source": np.asarray(expected_deformations[worst_pose][worst_bone]).tolist(),
+                "imported": np.asarray(actual_deformations[worst_pose][worst_bone]).tolist(),
+                "source_rest": np.asarray(armature.data.bones[name].matrix_local).tolist(),
+                "imported_rest": np.asarray(actual_armature.data.bones[name].matrix_local).tolist()}
         if surface_errors:
             report["max_surface_error_m"] = float(max(surface_errors))
             report["surface_samples_per_pose"] = len(expected_surfaces[0])
@@ -480,12 +543,15 @@ def export_character(armature, destination, *, variant="character", frame_start=
     path.parent.mkdir(parents=True, exist_ok=True)
     with _prepared_export_meshes(armature, meshes, start, end, validate) as (prepared, reference, baked_count), tempfile.TemporaryDirectory(prefix="nuranova_export_", dir=path.parent) as folder:
         staging = Path(folder) / path.name
-        with export_scope(armature, prepared, start, end, fps, static) as auxiliary, _fbx_motion_bind_pose(suffix == ".fbx" and variant == "motion"):
+        with export_scope(armature, prepared, start, end, fps, static) as auxiliary, _fbx_motion_bind_pose(suffix == ".fbx" and variant == "motion"), _precise_fbx_rotation_channels(suffix == ".fbx") as rotation_stats:
             if suffix == ".fbx":
                 bpy.ops.export_scene.fbx(filepath=str(staging), check_existing=False, use_selection=True,
                     object_types={"ARMATURE", "MESH"}, bake_anim=not static,
                     bake_anim_use_all_actions=False, bake_anim_use_nla_strips=False,
-                    bake_anim_simplify_factor=0., bake_anim_step=1., add_leaf_bones=False,
+                    # FBX converts rotation channels. Sample between source
+                    # keys as well so fast Euler/quaternion motion survives
+                    # import at intermediate times without changing the FPS.
+                    bake_anim_simplify_factor=0., bake_anim_step=.25, add_leaf_bones=False,
                     use_armature_deform_only=False, use_mesh_modifiers=False,
                     path_mode="COPY" if embed_textures else "ABSOLUTE", embed_textures=embed_textures)
             else:
@@ -509,6 +575,9 @@ def export_character(armature, destination, *, variant="character", frame_start=
     report.update(file=str(path), variant=variant, target=armature.name, static_auxiliary_meshes_baked=baked_count,
                   bytes=path.stat().st_size, sha256=hashlib.sha256(path.read_bytes()).hexdigest(),
                   fps=bpy.context.scene.render.fps / bpy.context.scene.render.fps_base)
+    if suffix == ".fbx":
+        report["animation_sample_step_frames"] = .25
+        report["rotation_conversion"] = rotation_stats
     path.with_suffix(path.suffix + ".validation.json").write_text(json.dumps(report, indent=2), encoding="utf-8")
     return report
 

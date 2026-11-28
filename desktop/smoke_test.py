@@ -94,6 +94,16 @@ def schedule_smoke_test(app, output, window, workdir, startup_report):
                 assert tile.video_panel.floating_window is None and tile.overlay is view
                 result["review_ui"] = {"source_frame_loaded":True,"popout_return_same_view":True,
                     "selection_visible":True,"native_zoom_percent":view.zoom_percent()}
+                page.spin_head_jitter.setValue(0.)
+                page.spin_depth_jitter.setValue(0.)
+                assert page.review.state.processing_settings["head_jitter"] == 0.
+                assert page.review.state.processing_settings["depth_jitter_cm"] == 0.
+                page.spin_head_jitter.setValue(1.)
+                page.spin_depth_jitter.setValue(1.)
+                result["review_ui"]["cleanup_controls_persist"] = (
+                    page.review.state.processing_settings["head_jitter"] == 1.
+                    and page.review.state.processing_settings["depth_jitter_cm"] == 1.)
+                assert result["review_ui"]["cleanup_controls_persist"]
                 if os.environ.get("NURANOVA_SMOKE_MONOCULAR"):
                     from multi_video_studio.pipeline import CinemaPipelineConfig, MultiVideoCinemaPipeline
                     cfg = CinemaPipelineConfig(single_camera_backend="auto", prefer_gpu=prefer_gpu,
@@ -109,11 +119,20 @@ def schedule_smoke_test(app, output, window, workdir, startup_report):
                     cached = MultiVideoCinemaPipeline(cfg).run_from_source(Path(video),Path(folder)/"mono_cached",
                         take_name="frozen_mono_cached")
                     assert cached.document.processing_config['single_camera']['cache_hit']
+                    head_cleanup = solved.document.corrected_motion.cleanup_config["head_world_stabilization"]
+                    if solved.document.num_frames > 15:
+                        assert head_cleanup["applied"] and head_cleanup["max_correction_deg"] <= 2.
+                    else:
+                        assert not head_cleanup["applied"] and head_cleanup["reason"] == "short_clip"
+                    assert mono["depth_cleanup"]["enabled"]
+                    assert mono["depth_cleanup"]["max_local_correction_deg"] <= 3.
+                    assert mono["depth_cleanup"]["max_joint_change_m"] <= .02
                     result["monocular_inference"] = {"backend":mono["backend"], "providers":mono["providers"],
                         "native_frames":mono["native_frames"], "saved_source_points":True,
                         "unavailable_error_is_null":True, "native_cache_roundtrip":True,
                         "camera_motion_compensated":mono.get("camera_motion_compensated", False),
-                        "hand_image_fit":mono.get("hand_image_fit", {})}
+                        "hand_image_fit":mono.get("hand_image_fit", {}),
+                        "head_cleanup":head_cleanup, "depth_cleanup":mono["depth_cleanup"]}
             if os.environ.get("NURANOVA_SMOKE_AUDIO"):
                 from multi_video_studio.audio_alignment import estimate_audio_clock
                 sr = 8000

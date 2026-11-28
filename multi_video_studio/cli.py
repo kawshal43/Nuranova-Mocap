@@ -57,6 +57,10 @@ def main(argv: list[str] | None = None) -> int:
         help="Actor height in meters (for boardless self-calibration).",
     )
     p_run.add_argument("--no-fingers", action="store_true", help="Disable 30-finger capture.")
+    p_run.add_argument("--head-jitter-deg", type=float, default=1.0,
+        help="World-space head noise threshold in degrees (0 disables, maximum 3).")
+    p_run.add_argument("--depth-jitter-cm", type=float, default=1.0,
+        help="Single-view hand/foot depth noise threshold in centimeters (0 disables, maximum 5).")
     p_run.add_argument(
         "--no-face", action="store_true", help="Disable 6-DoF head & 52 facial expression capture."
     )
@@ -86,6 +90,8 @@ def main(argv: list[str] | None = None) -> int:
                 actor_height_m=float(args.height),
                 enable_fingers=not args.no_fingers,
                 enable_head_face=not args.no_face,
+                head_world_threshold_deg=args.head_jitter_deg,
+                single_depth_noise_m=args.depth_jitter_cm / 100.,
                 frame_stride=args.stride,
                 target_fps=args.fps,
                 calibration_source="active_studio" if args.calibration else "auto",

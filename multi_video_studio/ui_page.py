@@ -341,6 +341,36 @@ class MultiVideoCinemaLabPage(QWidget):
         row_c3.addWidget(self.spin_cutoff)
         row_c3.addStretch()
         cl.addLayout(row_c3)
+        head_row = QHBoxLayout()
+        self.spin_head_jitter = QDoubleSpinBox()
+        self.spin_head_jitter.setRange(0.0, 3.0)
+        self.spin_head_jitter.setSingleStep(0.25)
+        self.spin_head_jitter.setDecimals(2)
+        self.spin_head_jitter.setValue(1.0)
+        self.spin_head_jitter.setSuffix(" °")
+        self.spin_head_jitter.setSpecialValueText("Off")
+        self.spin_head_jitter.setToolTip(
+            "Reduce small head wobble inherited from the spine. Large gestures pass through. "
+            "Lower this or choose Off to preserve very small intentional head movements.")
+        head_row.addWidget(QLabel("Head jitter threshold:"))
+        head_row.addWidget(self.spin_head_jitter)
+        head_row.addStretch()
+        cl.addLayout(head_row)
+        depth_row = QHBoxLayout()
+        self.spin_depth_jitter = QDoubleSpinBox()
+        self.spin_depth_jitter.setRange(0.0, 5.0)
+        self.spin_depth_jitter.setSingleStep(0.25)
+        self.spin_depth_jitter.setDecimals(2)
+        self.spin_depth_jitter.setValue(1.0)
+        self.spin_depth_jitter.setSuffix(" cm")
+        self.spin_depth_jitter.setSpecialValueText("Off")
+        self.spin_depth_jitter.setToolTip(
+            "Single video: reduce small hand and swing-foot depth fluctuations after body fitting. "
+            "Planted feet and manual corrections are protected. Choose Off to preserve tiny movements.")
+        depth_row.addWidget(QLabel("Depth jitter threshold (single video):"))
+        depth_row.addWidget(self.spin_depth_jitter)
+        depth_row.addStretch()
+        cl.addLayout(depth_row)
         left_l.addWidget(cfg_box)
 
         # 3. Run Cinema Solve + Progress + Log
@@ -489,7 +519,8 @@ class MultiVideoCinemaLabPage(QWidget):
             "fingers":self.chk_fingers, "head_face":self.chk_head_face, "boardless":self.chk_boardless,
             "single_backend":self.combo_single_backend, "single_root":self.combo_single_root,
             "single_quality":self.combo_single_quality, "single_range":self.chk_single_range,
-            "single_focal":self.spin_single_focal}
+            "single_focal":self.spin_single_focal, "head_jitter":self.spin_head_jitter,
+            "depth_jitter_cm":self.spin_depth_jitter}
         for widget in self._review_options.values():
             signal = widget.currentIndexChanged if isinstance(widget,QComboBox) else widget.toggled if isinstance(widget,QCheckBox) else widget.valueChanged
             signal.connect(self._review_option_changed)
@@ -940,6 +971,8 @@ class MultiVideoCinemaLabPage(QWidget):
             enable_head_face=self.chk_head_face.isChecked(),
             zero_slide_strength=float(self.spin_zero_slide.value()),
             smooth_cutoff_hz=float(self.spin_cutoff.value()),
+            head_world_threshold_deg=float(self.spin_head_jitter.value()),
+            single_depth_noise_m=float(self.spin_depth_jitter.value()) / 100.,
             board_preset=str(self.combo_board.currentData() or "A3"),
             actor_height_m=float(self.spin_height.value()),
             allow_boardless_calibration=self.chk_boardless.isChecked(),

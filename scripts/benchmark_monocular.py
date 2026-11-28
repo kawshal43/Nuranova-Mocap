@@ -26,6 +26,8 @@ def main():
     parser.add_argument("--start", type=float)
     parser.add_argument("--end", type=float)
     parser.add_argument("--hands-every", type=int, default=2)
+    parser.add_argument("--head-jitter-deg", type=float, default=1.)
+    parser.add_argument("--depth-jitter-cm", type=float, default=1.)
     parser.add_argument("--no-cache", action="store_true")
     args = parser.parse_args()
     sys.path.insert(0, str(Path(__file__).resolve().parents[1]))
@@ -41,6 +43,8 @@ def main():
         cfg = CinemaPipelineConfig(single_camera_backend=args.backend, prefer_gpu=not args.cpu,
             ai_mode=args.mode, single_start_s=args.start, single_end_s=args.end,
             single_hand_interval=args.hands_every,
+            head_world_threshold_deg=args.head_jitter_deg,
+            single_depth_noise_m=args.depth_jitter_cm/100.,
             tracking_cache_dir=None if args.no_cache else str(args.output/"tracking_cache"))
         result = MultiVideoCinemaPipeline(cfg).run_from_source(video, args.output/video.stem,
             take_name=video.stem,
@@ -59,6 +63,7 @@ def main():
             "h5_roundtrip_max_difference_m":difference, "scorecard":result.scorecard.__dict__,
             "keyframe_audit":restored.processing_config["keyframe_audit"],
             "single_camera":restored.processing_config["single_camera"],
+            "skeletal_cleanup":restored.corrected_motion.cleanup_config,
             "reference_3d_accuracy_measured":False})
         atomic_write_text(args.output/"benchmark.json", json.dumps(reports, indent=2, allow_nan=False))
     print(json.dumps({"passed":True, "videos":len(reports), "report":str(args.output/"benchmark.json")}))

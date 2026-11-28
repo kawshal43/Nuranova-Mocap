@@ -82,6 +82,7 @@ class CinemaPipelineConfig:
     trim_to_overlap: bool = True
     rotation_cutoff_hz: float = 4.5
     finger_cutoff_hz: float = 3.0
+    head_world_threshold_deg: float = 1.0  # 0 disables bounded world-space head cleanup
     ai_backend: str = "rtmlib_wholebody"  # "rtmlib_wholebody", "rtmlib_halpe26", "mediapipe_pose"
     ai_mode: str = "performance"  # "performance", "balanced", "lightweight"
     prefer_gpu: bool = True
@@ -108,8 +109,14 @@ class CinemaPipelineConfig:
     single_start_s: Optional[float] = None
     single_end_s: Optional[float] = None
     single_depth_hints: List[Dict] = field(default_factory=list)
+    single_depth_noise_m: float = .01
 
     def __post_init__(self) -> None:
+        if not np.isfinite(self.single_depth_noise_m) or not 0 <= self.single_depth_noise_m <= .05:
+            raise ValueError("Depth jitter threshold must be between 0 and .05 meters.")
+        if (not np.isfinite(self.head_world_threshold_deg)
+                or not 0 <= self.head_world_threshold_deg <= 3):
+            raise ValueError("Head jitter threshold must be between 0 and 3 degrees.")
         if self.single_camera_backend not in {"auto", "mediapipe", "rtmw3d"}:
             raise ValueError("Unknown single-camera tracking model.")
         if self.single_root_mode not in {"estimated", "in_place"}:
@@ -1066,6 +1073,8 @@ class MultiVideoCinemaPipeline:
 
         if self.config.rotation_cutoff_hz > 0:
             body = stabilize_upper_body(body, actor, fps, self.config.rotation_cutoff_hz)
+            from engine.motion_cleanup.head_stabilization import stabilize_head_world
+            body = stabilize_head_world(body, actor, fps, self.config.head_world_threshold_deg)
         if hands is not None and self.config.finger_cutoff_hz > 0:
             updates = {}
             for side in ("left", "right"):

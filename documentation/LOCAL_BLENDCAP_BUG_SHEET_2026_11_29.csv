@@ -1,0 +1,14 @@
+id,severity,status,case,change,validation
+BCLOCAL-001,medium,FIXED,Head wobble inherited from the torso survives local filtering,Bounded world-space head stabilization with counter-rotation,Known-motion tests and both complete clips
+BCLOCAL-002,medium,FIXED,Small single-view wrist and swing-foot depth fluctuations,Ray-preserving targets applied to solved limbs with fixed lengths,Known-motion and camera-ray regressions plus full-video bounds
+BCLOCAL-003,high,REJECTED_PROTOTYPE,Pre-solve depth filtering selects substantially different IK branches,Removed pre-solve integration and replaced with bounded solved-pose corrections,Final differences below 3 degrees and 16.807 mm on supplied clips
+BCLOCAL-004,medium,FIXED_PROTOTYPE,Gaussian baseline softens deliberate slow reaches,Cancel leading curvature bias before residual gating,Known depth truth at 24/30/60 fps
+BCLOCAL-005,medium,FIXED_PROTOTYPE,Interpolating residuals twice retains VFR sampling jitter,Measure residuals at original timestamps,VFR known-noise regression
+BCLOCAL-006,medium,FIXED,Blender matrix quaternion signs falsely reported as channel flips,Match matrix quaternion hemisphere to actual keyed property,Good 180-degree crossing reports zero flips and injected bad key reports two
+BCLOCAL-007,high,GUARDED,New cleanup could disturb planted feet or manual edits,Protect full chains and stance margins and preserve exact unchanged samples,Unit and full-video planted-position checks
+BCLOCAL-008,medium,GUARDED,Short takes can be too short for zero-phase head filtering,Explicit 15-frame padding guard,0/1/2/12/13/14/15/16/17-frame cases
+BCLOCAL-009,medium,GUARDED,Straight limbs have ambiguous bend planes,Fade correction near straightness and retain original pole,Degenerate-limb and fast-gesture regressions
+BCLOCAL-010,medium,LIMITATION,Hidden fingers and ambiguous model depth,Retain confidence and review evidence instead of inventing accuracy,Local SAM reference and native overlays inspected
+BCLOCAL-011,medium,LIMITATION,Character surfaces can intersect after retargeting,Existing character-specific Blender correction remains required,Export round trips validate integrity rather than collision-free motion
+BCLOCAL-012,high,FIXED,FBX changes between-key motion when converting rotation representations,Quarter-frame export sampling,Euler and quaternion source tests include eighth-frame checks
+BCLOCAL-013,high,FIXED,FBX near-gimbal conversion loses rotation precision even at integer keys,Guarded double-precision quaternion-to-Euler conversion with restored exporter hook,Near-gimbal regression and real video 2 frame 467

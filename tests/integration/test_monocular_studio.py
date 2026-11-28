@@ -94,6 +94,8 @@ def test_single_video_review_save_cache_and_correction(tmp_path, monkeypatch):
     saved = load_motion_file(first.h5_path)
     assert saved.processing_config["scorecard"]["mean_reprojection_rmse_px"] is None
     assert "N/A" in first.scorecard.summary_line()
+    assert saved.corrected_motion.cleanup_config["head_world_stabilization"]["applied"]
+    assert saved.processing_config["single_camera"]["depth_cleanup"]["enabled"]
     np.testing.assert_equal(saved.observations_2d["cam01"]["native_pts_s"], times)
     raw_observations = ReviewObservations.load(Path(saved.processing_config["review_observations_path"]))
     np.testing.assert_equal(raw_observations.cameras["cam01"]["body"], uv)
